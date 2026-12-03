@@ -112,6 +112,64 @@ func TestPartialCredentialsAreRejected(t *testing.T) {
 	assert.Contains(t, err.Error(), "set all of them")
 }
 
+// The edgegrid environment names the host AKAMAI_HOST, not AKAMAI_SERVICECONSUMERDOMAIN.
+// Its tokens must go to the SDK, not count as 3 of the 4 explicit flags.
+func TestSDKEnvironmentCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		section string
+		hostEnv string
+		prefix  string
+	}{
+		{name: "default section", section: "", hostEnv: "AKAMAI_HOST", prefix: "AKAMAI_"},
+		{name: "named section", section: "dns", hostEnv: "AKAMAI_DNS_HOST", prefix: "AKAMAI_DNS_"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.section != "" {
+				t.Setenv("AKAMAI_EDGERC_SECTION", tc.section)
+			}
+			t.Setenv(tc.hostEnv, "host.luna.akamaiapis.net")
+			t.Setenv(tc.prefix+"CLIENT_TOKEN", "token")
+			t.Setenv(tc.prefix+"CLIENT_SECRET", "secret")
+			t.Setenv(tc.prefix+"ACCESS_TOKEN", "access")
+
+			cfg, err := Parse(nil)
+			require.NoError(t, err)
+			assert.Empty(t, cfg.Credentials.ServiceConsumerDomain)
+			assert.Empty(t, cfg.Credentials.ClientToken, "the SDK reads the tokens itself")
+		})
+	}
+}
+
+// A token given on the command line next to the SDK environment is a mix of
+// sources, which stays rejected.
+func TestSDKEnvironmentWithExplicitTokenFlagIsRejected(t *testing.T) {
+	t.Setenv("AKAMAI_HOST", "host.luna.akamaiapis.net")
+
+	_, err := Parse([]string{"-akamai-client-token=token"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "set all of them")
+}
+
+// A malformed value must not silently become the default: for the dry-run switch
+// the default means live writes.
+func TestMalformedEnvironmentIsRejected(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{name: "AKAMAI_WEBHOOK_DRY_RUN", value: "yes"},
+		{name: "AKAMAI_WEBHOOK_WRITE_TIMEOUT", value: "60"},
+		{name: "AKAMAI_WEBHOOK_MAX_BODY_SIZE", value: "32MB"},
+		{name: "AKAMAI_REQUEST_LIMIT", value: "ten"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(tc.name, tc.value)
+
+			_, err := Parse(fullCreds())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.name)
+		})
+	}
+}
+
 func TestMissingCredentialsAreRejected(t *testing.T) {
 	_, err := Parse(nil)
 	require.Error(t, err)

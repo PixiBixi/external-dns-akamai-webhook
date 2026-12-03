@@ -32,7 +32,7 @@ Without Helm: edit the domain filter and image tag in [`deploy/manifests.yaml`](
 
 ## Credentials
 
-Either set the four credential flags, or point at an `.edgerc` file. Mixing them is rejected at start-up: a partial set would silently fall back to `.edgerc` and authenticate as somebody else.
+Either set the four credential flags, the edgegrid environment (`AKAMAI_HOST`, or `AKAMAI_<SECTION>_HOST` with `--akamai-edgerc-section`, plus `AKAMAI_CLIENT_TOKEN`, `AKAMAI_CLIENT_SECRET` and `AKAMAI_ACCESS_TOKEN`), or point at an `.edgerc` file. Mixing them is rejected at start-up: a partial set would silently fall back to `.edgerc` and authenticate as somebody else.
 
 | Flag | Environment | Description |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ Either set the four credential flags, or point at an `.edgerc` file. Mixing them
 | `--exclude-domains` | `AKAMAI_WEBHOOK_EXCLUDE_DOMAINS` | | Domain to exclude. Repeatable |
 | `--akamai-contract-id` | `AKAMAI_WEBHOOK_CONTRACT_IDS` | | Restrict the zone listing to this contract. Repeatable |
 | `--zones-cache-duration` | `AKAMAI_WEBHOOK_ZONES_CACHE_DURATION` | `0s` | Reuse the zone listing for this long. `0s` lists on every call |
-| `--akamai-request-limit` | `AKAMAI_REQUEST_LIMIT` | SDK default | Cap on concurrent Edge DNS requests |
+| `--akamai-request-limit` | `AKAMAI_REQUEST_LIMIT` | `0` (no limit) | Edge DNS requests per second, for the whole process |
 | `--dry-run` | `AKAMAI_WEBHOOK_DRY_RUN` | `false` | Log the changes without writing them |
 | `--provider-addr` | `AKAMAI_WEBHOOK_PROVIDER_ADDR` | `127.0.0.1:8888` | Webhook API listen address |
 | `--health-addr` | `AKAMAI_WEBHOOK_HEALTH_ADDR` | `0.0.0.0:8080` | `/healthz` and `/metrics` listen address |
@@ -65,7 +65,7 @@ Either set the four credential flags, or point at an `.edgerc` file. Mixing them
 | `--log-format` | `AKAMAI_WEBHOOK_LOG_FORMAT` | `text` | `text` or `json` |
 | `--version` | | | Print the version and exit |
 
-A flag always beats its environment variable.
+A flag always beats its environment variable. A malformed value in a variable fails the start.
 
 > [!WARNING]
 > `--dry-run` on ExternalDNS does **not** stop this provider from writing. ExternalDNS
