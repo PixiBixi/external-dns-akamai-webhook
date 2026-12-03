@@ -120,10 +120,23 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	log.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout(s.provider.WriteTimeout))
 	defer cancel()
 
 	return errors.Join(s.provider.Shutdown(shutdownCtx), s.health.Shutdown(shutdownCtx))
+}
+
+// defaultDrainTimeout bounds the drain when requests have no write timeout.
+const defaultDrainTimeout = 15 * time.Second
+
+// drainTimeout lets the slowest allowed request finish: cutting an ApplyChanges
+// short leaves a zone half written.
+func drainTimeout(writeTimeout time.Duration) time.Duration {
+	if writeTimeout <= 0 {
+		return defaultDrainTimeout
+	}
+
+	return writeTimeout
 }
 
 func listen(name string, srv *http.Server) error {

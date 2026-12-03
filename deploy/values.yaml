@@ -98,6 +98,9 @@ sources:
 # for ingress churn and leaves headroom for anything else using the same account.
 interval: 1m
 
+# Above the webhook's --write-timeout (60s), so SIGTERM drains a sync.
+terminationGracePeriodSeconds: 75
+
 serviceMonitor:
   enabled: false
 

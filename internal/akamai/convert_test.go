@@ -164,6 +164,28 @@ func TestRecordSetToEndpoint(t *testing.T) {
 	assert.False(t, ok, "SOA is not a type ExternalDNS manages")
 }
 
+// Every type the provider writes must be read back, or ExternalDNS believes it
+// absent and recreates it on every sync, failing the whole zone's batch.
+func TestRecordSetToEndpointReadsEveryWrittenType(t *testing.T) {
+	for _, rtype := range []string{
+		endpoint.RecordTypeA, endpoint.RecordTypeAAAA, endpoint.RecordTypeCNAME,
+		endpoint.RecordTypeTXT, endpoint.RecordTypeMX, endpoint.RecordTypeNS,
+		endpoint.RecordTypeSRV, endpoint.RecordTypePTR, endpoint.RecordTypeNAPTR,
+		"DNAME",
+	} {
+		_, ok := recordSetToEndpoint(dns.RecordSet{Name: "www.example.com", Type: rtype, Rdata: []string{"x"}})
+		assert.True(t, ok, rtype)
+	}
+}
+
+func TestCleanTargetsLeavesTheCallerAlone(t *testing.T) {
+	for _, rtype := range []string{endpoint.RecordTypeCNAME, endpoint.RecordTypeTXT} {
+		targets := []string{"target.example.com."}
+		_ = cleanTargets(rtype, targets...)
+		assert.Equal(t, []string{"target.example.com."}, targets, rtype)
+	}
+}
+
 func TestChangesByZone(t *testing.T) {
 	zoneMap := provider.ZoneIDName{"a.example.com": "a.example.com", "b.example.com": "b.example.com"}
 	endpoints := []*endpoint.Endpoint{

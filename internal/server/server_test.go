@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -237,4 +238,10 @@ func TestRunStopsOnContextCancel(t *testing.T) {
 
 	cancel()
 	assert.NoError(t, <-done)
+}
+
+// The drain must outlast the slowest request the server lets through.
+func TestDrainTimeoutFollowsTheWriteTimeout(t *testing.T) {
+	assert.Equal(t, 60*time.Second, drainTimeout(60*time.Second))
+	assert.Equal(t, defaultDrainTimeout, drainTimeout(0))
 }

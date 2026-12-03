@@ -70,6 +70,8 @@ spec:
         prometheus.io/port: "8080"
     spec:
       serviceAccountName: external-dns
+      # Above the webhook's --write-timeout (60s), so SIGTERM drains a sync.
+      terminationGracePeriodSeconds: 75
       securityContext:
         runAsNonRoot: true
         seccompProfile:

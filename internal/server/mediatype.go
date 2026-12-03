@@ -17,19 +17,28 @@ limitations under the License.
 package server
 
 import (
+	"fmt"
+	"mime"
 	"net/http"
 	"strings"
 
 	"sigs.k8s.io/external-dns/provider/webhook/api"
 )
 
-const (
-	acceptHeader = "Accept"
-	// mediaTypeBase is api.MediaTypeFormatAndVersion without its version parameter.
-	mediaTypeBase = "application/external.dns.webhook+json"
-	// supportedVersion is the webhook protocol version this provider speaks.
-	supportedVersion = "1"
-)
+const acceptHeader = "Accept"
+
+// mediaTypeBase and supportedVersion are split out of api.MediaTypeFormatAndVersion,
+// so a change of protocol upstream cannot leave a stale literal behind.
+var mediaTypeBase, supportedVersion = splitMediaType(api.MediaTypeFormatAndVersion)
+
+func splitMediaType(v string) (base, version string) {
+	base, params, err := mime.ParseMediaType(v)
+	if err != nil || params["version"] == "" {
+		panic(fmt.Sprintf("unexpected ExternalDNS webhook media type %q", v))
+	}
+
+	return base, params["version"]
+}
 
 // checkAccept guards the GET routes, checkContentType the POST ones. The split
 // follows what the ExternalDNS client actually sends: Accept on the reads,

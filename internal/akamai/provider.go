@@ -18,6 +18,7 @@ package akamai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -184,10 +185,17 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 		zoneMap[z.Name] = z.Name
 	}
 
+	// Edge DNS refuses a CNAME next to another type at the same name, so a delete
+	// whose name is also created (A to CNAME) must run first. The other deletes keep
+	// their place after the creates, to shorten the gap for a record being replaced.
+	conflicting, rest := splitDeletes(changes.Delete, changes.Create)
+	if err := p.delete(ctx, zoneMap, conflicting); err != nil {
+		return err
+	}
 	if err := p.create(ctx, zoneMap, changes.Create); err != nil {
 		return err
 	}
-	if err := p.delete(ctx, zoneMap, changes.Delete); err != nil {
+	if err := p.delete(ctx, zoneMap, rest); err != nil {
 		return err
 	}
 
@@ -211,16 +219,57 @@ func (p *Provider) create(ctx context.Context, zoneMap provider.ZoneIDName, endp
 			continue
 		}
 		// Edge DNS creates a whole batch per zone in one call.
-		if err := p.client.CreateRecordSets(ctx, dns.CreateRecordSetsRequest{
-			RecordSets: sets,
-			Zone:       zoneName,
-			RecLock:    []bool{true},
-		}); err != nil {
+		err := p.createBatch(ctx, zoneName, sets.RecordSets)
+		if err == nil {
+			continue
+		}
+		if isRetryable(err) || len(sets.RecordSets) == 1 {
 			return fmt.Errorf("creating %d recordsets in zone %s: %w", len(sets.RecordSets), zoneName, err)
+		}
+		// One rejected record fails the whole batch. Retry one by one so the others
+		// land and only the bad one is reported.
+		log.WithFields(log.Fields{"zone": logsafe.String(zoneName)}).Warnf("batch of %d recordsets rejected, creating them one by one", len(sets.RecordSets))
+		var errs []error
+		for _, rs := range sets.RecordSets {
+			if err := p.createBatch(ctx, zoneName, []dns.RecordSet{rs}); err != nil {
+				errs = append(errs, fmt.Errorf("creating %s %s in zone %s: %w", rs.Type, rs.Name, zoneName, err))
+			}
+		}
+		if err := errors.Join(errs...); err != nil {
+			return err
 		}
 	}
 
 	return nil
+}
+
+func (p *Provider) createBatch(ctx context.Context, zoneName string, sets []dns.RecordSet) error {
+	return p.client.CreateRecordSets(ctx, dns.CreateRecordSetsRequest{
+		RecordSets: &dns.RecordSets{RecordSets: sets},
+		Zone:       zoneName,
+		RecLock:    []bool{true},
+	})
+}
+
+// splitDeletes separates the deletes whose name is also being created from the rest.
+func splitDeletes(deletes, creates []*endpoint.Endpoint) (conflicting, rest []*endpoint.Endpoint) {
+	created := make(map[string]bool, len(creates))
+	for _, ep := range creates {
+		created[normalizeName(ep.DNSName)] = true
+	}
+	for _, ep := range deletes {
+		if created[normalizeName(ep.DNSName)] {
+			conflicting = append(conflicting, ep)
+		} else {
+			rest = append(rest, ep)
+		}
+	}
+
+	return conflicting, rest
+}
+
+func normalizeName(name string) string {
+	return strings.ToLower(strings.TrimSuffix(name, "."))
 }
 
 func (p *Provider) delete(ctx context.Context, zoneMap provider.ZoneIDName, endpoints []*endpoint.Endpoint) error {
@@ -311,7 +360,9 @@ func (p *Provider) zones(ctx context.Context) ([]zone, error) {
 
 	zones := make([]zone, 0, len(resp.Zones))
 	for i := range resp.Zones {
-		if z := &resp.Zones[i]; p.domainFilter.Match(z.Zone) {
+		// MatchParent keeps example.com for --domain-filter=app.example.com; the
+		// per-record filter in zoneEndpoints and zoneFor still holds the boundary.
+		if z := &resp.Zones[i]; p.domainFilter.Match(z.Zone) || p.domainFilter.MatchParent(z.Zone) {
 			zones = append(zones, zone{ContractID: z.ContractID, Name: z.Zone})
 		}
 	}
