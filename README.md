@@ -82,7 +82,9 @@ A flag always beats its environment variable. A malformed value in a variable fa
 | --- | --- |
 | A, AAAA, CNAME, TXT, MX, NS, SRV, PTR, NAPTR, DNAME | Weighted, latency and geolocation routing |
 
-TTL comes from the endpoint, falling back to 600 seconds.
+TTL comes from the endpoint, falling back to 600 seconds. MX, PTR and NAPTR are only managed once listed in ExternalDNS `--managed-record-types`.
+
+A backtick in a TXT target reads back as a double quote, since backticks carry the quotes Edge DNS would mangle: such a record is rewritten on every sync.
 
 ## Endpoints
 

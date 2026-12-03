@@ -42,6 +42,11 @@ type stub struct {
 	recordSets map[string][]dns.RecordSet
 	// failWith maps an operation name to the error it should return.
 	failWith map[string]error
+	// rejectNames makes CreateRecordSets answer 400 to any batch holding one of them.
+	rejectNames map[string]bool
+	// calls logs each write as "op type name", in order.
+	calls   []string
+	created []string
 
 	listZones  int
 	getRecords int
@@ -51,7 +56,7 @@ type stub struct {
 }
 
 func newStub(zones ...string) *stub {
-	return &stub{zones: zones, recordSets: map[string][]dns.RecordSet{}, failWith: map[string]error{}}
+	return &stub{zones: zones, recordSets: map[string][]dns.RecordSet{}, failWith: map[string]error{}, rejectNames: map[string]bool{}}
 }
 
 func (s *stub) counts() (listZones, getRecords, creates, updates, deletes int) {
@@ -89,26 +94,40 @@ func (s *stub) GetRecordSets(_ context.Context, params dns.GetRecordSetsRequest)
 	return &dns.GetRecordSetsResponse{RecordSets: sets}, nil
 }
 
-func (s *stub) CreateRecordSets(_ context.Context, _ dns.CreateRecordSetsRequest) error {
+func (s *stub) CreateRecordSets(_ context.Context, params dns.CreateRecordSetsRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.creates++
+	if err := s.failWith["CreateRecordSets"]; err != nil {
+		return err
+	}
+	for _, rs := range params.RecordSets.RecordSets {
+		if s.rejectNames[rs.Name] {
+			return apiError(http.StatusBadRequest)
+		}
+	}
+	for _, rs := range params.RecordSets.RecordSets {
+		s.calls = append(s.calls, "create "+rs.Type+" "+rs.Name)
+		s.created = append(s.created, rs.Name)
+	}
 
-	return s.failWith["CreateRecordSets"]
+	return nil
 }
 
-func (s *stub) UpdateRecord(_ context.Context, _ dns.UpdateRecordRequest) error {
+func (s *stub) UpdateRecord(_ context.Context, params dns.UpdateRecordRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.updates++
+	s.calls = append(s.calls, "update "+params.Record.RecordType+" "+params.Record.Name)
 
 	return s.failWith["UpdateRecord"]
 }
 
-func (s *stub) DeleteRecord(_ context.Context, _ dns.DeleteRecordRequest) error {
+func (s *stub) DeleteRecord(_ context.Context, params dns.DeleteRecordRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deletes++
+	s.calls = append(s.calls, "delete "+params.RecordType+" "+params.Name)
 
 	return s.failWith["DeleteRecord"]
 }
@@ -331,6 +350,7 @@ func TestRetryable(t *testing.T) {
 		want bool
 	}{
 		{name: "rate limited", err: apiError(http.StatusTooManyRequests), want: true},
+		{name: "zone changed concurrently", err: apiError(http.StatusConflict), want: true},
 		{name: "upstream fault", err: apiError(http.StatusBadGateway), want: true},
 		{name: "transport failure", err: errors.New("connection reset by peer"), want: true},
 		{name: "unauthorized", err: apiError(http.StatusUnauthorized), want: false},
@@ -387,4 +407,91 @@ func TestApplyChangesWritesNonExcludedDomains(t *testing.T) {
 	assert.Equal(t, 1, creates)
 	assert.Equal(t, 1, updates)
 	assert.Equal(t, 1, deletes)
+}
+
+// Changing a name from A to CNAME arrives as Delete(A)+Create(CNAME). Edge DNS
+// refuses a CNAME next to another type, so that delete must go first. A delete of
+// another name keeps its place after the creates.
+func TestApplyChangesDeletesAConflictingNameBeforeCreating(t *testing.T) {
+	s := newStub("example.com")
+	p := newProvider(t, s, []string{"example.com"}, 0)
+
+	changes := &plan.Changes{
+		Create: []*endpoint.Endpoint{endpoint.NewEndpoint("www.example.com", endpoint.RecordTypeCNAME, "lb.example.net")},
+		Delete: []*endpoint.Endpoint{
+			endpoint.NewEndpoint("old.example.com", endpoint.RecordTypeA, "10.0.0.2"),
+			endpoint.NewEndpoint("www.example.com", endpoint.RecordTypeA, "10.0.0.1"),
+		},
+	}
+	require.NoError(t, p.ApplyChanges(t.Context(), changes))
+
+	assert.Equal(t, []string{
+		"delete A www.example.com",
+		"create CNAME www.example.com",
+		"delete A old.example.com",
+	}, s.calls)
+}
+
+// One rejected record must not block the rest of its zone: the batch is retried
+// one record at a time, the good ones land and the bad one is reported.
+func TestApplyChangesFallsBackToSingleCreatesOnARejectedBatch(t *testing.T) {
+	s := newStub("example.com")
+	s.rejectNames["bad.example.com"] = true
+	p := newProvider(t, s, []string{"example.com"}, 0)
+
+	changes := &plan.Changes{Create: []*endpoint.Endpoint{
+		endpoint.NewEndpoint("one.example.com", endpoint.RecordTypeA, "10.0.0.1"),
+		endpoint.NewEndpoint("bad.example.com", endpoint.RecordTypeA, "10.0.0.2"),
+		endpoint.NewEndpoint("two.example.com", endpoint.RecordTypeA, "10.0.0.3"),
+	}}
+	err := p.ApplyChanges(t.Context(), changes)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bad.example.com")
+	assert.False(t, p.Retryable(err), "a rejected record stays a permanent failure")
+
+	_, _, creates, _, _ := s.counts()
+	assert.Equal(t, 4, creates, "one batch, then one call per record")
+	assert.ElementsMatch(t, []string{"one.example.com", "two.example.com"}, s.created)
+}
+
+// A transient failure is not the batch's fault: retrying record by record would
+// only multiply the calls.
+func TestApplyChangesDoesNotSplitABatchOnATransientError(t *testing.T) {
+	s := newStub("example.com")
+	s.failWith["CreateRecordSets"] = apiError(http.StatusTooManyRequests)
+	p := newProvider(t, s, []string{"example.com"}, 0)
+
+	changes := &plan.Changes{Create: []*endpoint.Endpoint{
+		endpoint.NewEndpoint("one.example.com", endpoint.RecordTypeA, "10.0.0.1"),
+		endpoint.NewEndpoint("two.example.com", endpoint.RecordTypeA, "10.0.0.2"),
+	}}
+	err := p.ApplyChanges(t.Context(), changes)
+	require.Error(t, err)
+	assert.True(t, p.Retryable(err))
+
+	_, _, creates, _, _ := s.counts()
+	assert.Equal(t, 1, creates)
+}
+
+// A filter below the zone apex must still select the zone; the per-record filter
+// keeps the boundary.
+func TestFilterBelowTheZoneApex(t *testing.T) {
+	s := newStub("example.com")
+	s.recordSets["example.com"] = []dns.RecordSet{
+		{Name: "www.app.example.com", Type: endpoint.RecordTypeA, TTL: 300, Rdata: []string{"10.0.0.1"}},
+		{Name: "www.example.com", Type: endpoint.RecordTypeA, TTL: 300, Rdata: []string{"10.0.0.2"}},
+	}
+	p := newProvider(t, s, []string{"app.example.com"}, 0)
+
+	got, err := p.Records(t.Context())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "www.app.example.com", got[0].DNSName)
+
+	changes := &plan.Changes{Create: []*endpoint.Endpoint{
+		endpoint.NewEndpoint("new.app.example.com", endpoint.RecordTypeA, "10.0.0.3"),
+		endpoint.NewEndpoint("new.example.com", endpoint.RecordTypeA, "10.0.0.4"),
+	}}
+	require.NoError(t, p.ApplyChanges(t.Context(), changes))
+	assert.Equal(t, []string{"new.app.example.com"}, s.created)
 }

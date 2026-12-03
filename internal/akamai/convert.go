@@ -50,7 +50,8 @@ func newRecordSet(dnsName, recordType string, ttl int, targets []string) dns.Rec
 // CNAME and SRV rdata must not carry the trailing dot. TXT rdata must be quoted,
 // and the API mangles an embedded quote, so those are swapped for backticks on the
 // way in and swapped back by trimTxtRdata on the way out.
-func cleanTargets(rtype string, targets ...string) []string {
+func cleanTargets(rtype string, in ...string) []string {
+	targets := append([]string(nil), in...)
 	switch rtype {
 	case endpoint.RecordTypeCNAME, endpoint.RecordTypeSRV:
 		for idx, target := range targets {
@@ -94,10 +95,25 @@ func ttlAsInt(src endpoint.TTL) int {
 	return ttl
 }
 
+// readableTypes are the types the provider writes, and so must read back.
+// ExternalDNS narrows them further with --managed-record-types.
+var readableTypes = map[string]bool{
+	endpoint.RecordTypeA:     true,
+	endpoint.RecordTypeAAAA:  true,
+	endpoint.RecordTypeCNAME: true,
+	endpoint.RecordTypeTXT:   true,
+	endpoint.RecordTypeMX:    true,
+	endpoint.RecordTypeNS:    true,
+	endpoint.RecordTypeSRV:   true,
+	endpoint.RecordTypePTR:   true,
+	endpoint.RecordTypeNAPTR: true,
+	"DNAME":                  true,
+}
+
 // recordSetToEndpoint converts a recordset, or reports false when the record type
-// is one ExternalDNS does not manage.
+// is one this provider does not manage.
 func recordSetToEndpoint(rs dns.RecordSet) (*endpoint.Endpoint, bool) {
-	if !provider.SupportedRecordType(rs.Type) {
+	if !readableTypes[rs.Type] {
 		log.Debugf("skipping %s %s: record type not supported", logsafe.String(rs.Type), logsafe.String(rs.Name))
 		return nil, false
 	}

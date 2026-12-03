@@ -51,7 +51,7 @@ type Credentials struct {
 	EdgercSection         string
 	AccountKey            string
 	MaxBody               int
-	// RequestLimit caps in-flight requests inside the SDK. 0 leaves the SDK default.
+	// RequestLimit caps Edge DNS requests per second for the whole process. 0 means no limit.
 	RequestLimit int
 }
 
@@ -64,6 +64,12 @@ func NewClient(creds Credentials, userAgent string) (EdgeDNS, error) {
 	cfg, err := buildConfig(creds)
 	if err != nil {
 		return nil, err
+	}
+
+	// The SDK creates its rate limiter lazily in a package global, without a lock.
+	// Creating it here, before any concurrent request, avoids a data race.
+	if cfg.RequestLimit > 0 {
+		cfg.CheckRequestLimit(cfg.RequestLimit)
 	}
 
 	sess, err := session.New(
@@ -91,6 +97,11 @@ func buildConfig(creds Credentials) (*edgegrid.Config, error) {
 		)
 		if err != nil {
 			return nil, fmt.Errorf("reading Edge DNS credentials from %q section %q: %w", creds.EdgercPath, creds.EdgercSection, err)
+		}
+		// edgegrid answers an empty config, without error, when the environment is
+		// incomplete and no file is given. Fail now rather than on every call.
+		if cfg.Host == "" || cfg.ClientToken == "" || cfg.ClientSecret == "" || cfg.AccessToken == "" {
+			return nil, fmt.Errorf("incomplete Edge DNS credentials from %q section %q and the AKAMAI_* environment", creds.EdgercPath, creds.EdgercSection)
 		}
 		cfg.HeaderToSign = append(cfg.HeaderToSign, headerToSign)
 		applyOverrides(cfg, creds)
@@ -145,8 +156,9 @@ func isNotFound(err error) bool {
 }
 
 // isRetryable reports whether an error is worth a 5xx to ExternalDNS, which retries
-// those and only those. Rate limiting and upstream faults are transient; a rejected
-// request or a bad credential is not, and retrying it only burns quota.
+// those and only those. Rate limiting, a zone changed concurrently (409) and upstream
+// faults are transient; a rejected request or a bad credential is not, and retrying
+// it only burns quota.
 func isRetryable(err error) bool {
 	apiErr := &dns.Error{}
 	if !errors.As(err, &apiErr) {
@@ -157,7 +169,12 @@ func isRetryable(err error) bool {
 		return true
 	}
 
-	return apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode >= http.StatusInternalServerError
+	switch apiErr.StatusCode {
+	case http.StatusTooManyRequests, http.StatusConflict:
+		return true
+	}
+
+	return apiErr.StatusCode >= http.StatusInternalServerError
 }
 
 // defaultZoneCacheDuration is deliberately 0: caching zones trades correctness for
