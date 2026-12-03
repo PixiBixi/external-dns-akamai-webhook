@@ -24,7 +24,12 @@ Two validations run before the listeners start, both in
 - `--log-format` must be `text` or `json`
 - the four explicit credential flags are all-or-nothing. Setting one, two or three
   is an error, because a partial set would silently fall back to `.edgerc` and
-  authenticate as somebody else.
+  authenticate as somebody else. The standard edgegrid environment is the
+  exception: when `AKAMAI_HOST` (or `AKAMAI_<SECTION>_HOST`) is set and no
+  credential flag was typed, the `AKAMAI_*` tokens are left to the SDK instead of
+  counting as partial flags. Incomplete edgegrid credentials fail at start.
+- a typed environment variable that does not parse is an error, not a silent
+  default: `AKAMAI_WEBHOOK_DRY_RUN=yes` would otherwise mean live writes.
 
 ## Observability
 

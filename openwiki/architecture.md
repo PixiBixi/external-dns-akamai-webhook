@@ -16,8 +16,11 @@ one fails:
 - **health** (`0.0.0.0:8080`) serves `/healthz` and `/metrics`, and is the only
   listener meant to be reachable from the pod network.
 
-Shutdown drains both with a 15 second timeout on `SIGTERM`, the signal Kubernetes
-sends, so an in-flight `ApplyChanges` is not cut mid-zone during a rollout.
+Shutdown drains both on `SIGTERM`, the signal Kubernetes sends, for as long as
+`--write-timeout` (15 seconds when it is unset, `drainTimeout` in
+`internal/server/server.go`), so an in-flight `ApplyChanges` is not cut mid-zone
+during a rollout. The pod's `terminationGracePeriodSeconds` in `deploy/` must stay
+above the write timeout, or the kubelet kills the process before the drain ends.
 
 ### Why the handlers are hand-written
 
@@ -78,7 +81,7 @@ What `isRetryable` returns true for:
 
 - a transport-level failure with no `dns.Error` at all (connection reset, timeout,
   DNS resolution): worth another attempt
-- HTTP 429, and any 5xx from Edge DNS
+- HTTP 429, HTTP 409 (the zone changed concurrently), and any 5xx from Edge DNS
 - any error whose Akamai problem type ends in `resource-impl/forward-origin-error`,
   **whatever the status code**
 
@@ -104,7 +107,10 @@ burns Edge DNS quota until the sync deadline.
 
 `Provider.zones` lists primary zones with `ShowAll`, optionally restricted to the
 contracts from `--akamai-contract-id`, then filters the result through the
-ExternalDNS domain filter.
+ExternalDNS domain filter. A zone that is a parent of the filter is kept
+(`MatchParent`): with `--domain-filter=app.example.com` the records live in
+`example.com`, and dropping that zone would leave nothing to manage. Record-level
+filtering still happens in `zoneFor`, see [Writes](#writes).
 
 The zone cache (`--zones-cache-duration`) defaults to 0, meaning no cache, and that
 default is deliberate: a cached listing trades correctness for API calls, because a
@@ -127,6 +133,15 @@ common path in steady state and must not cost a zone listing.
 | create    | `CreateRecordSets` | one call per zone, whole batch at once               |
 | update    | `UpdateRecord`     | one call per record, never batched                   |
 | delete    | `DeleteRecord`     | one call per record, 404 tolerated as already absent |
+
+Order matters. Deletes whose name is also being created run first, because Edge DNS
+refuses a CNAME next to another type at the same name (an A to CNAME change would
+never apply). Then creates, then the remaining deletes, then updates
+(`splitDeletes`, `ApplyChanges` in `internal/akamai/provider.go`).
+
+A create batch rejected with a permanent error is retried one record at a time, so a
+single bad record fails alone instead of blocking its whole zone. A retryable error
+on the batch is returned as is.
 
 The update loop carries the repository's loudest comment, and it is worth repeating
 here. `UpdateRecordSets` maps to `PUT /zones/{zone}/recordsets`, which the Edge DNS
