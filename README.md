@@ -67,6 +67,8 @@ Either set the four credential flags, the edgegrid environment (`AKAMAI_HOST`, o
 
 A flag always beats its environment variable. A malformed value in a variable fails the start.
 
+On SIGTERM the webhook waits up to `--write-timeout` for in-flight requests: keep the pod's `terminationGracePeriodSeconds` above it.
+
 > [!WARNING]
 > `--dry-run` on ExternalDNS does **not** stop this provider from writing. ExternalDNS
 > logs `running in dry-run mode. No changes to DNS records will be made.` and then calls

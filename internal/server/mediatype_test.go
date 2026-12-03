@@ -158,3 +158,9 @@ func FuzzNegotiate(f *testing.F) {
 		}
 	})
 }
+
+func TestMediaTypeComesFromExternalDNS(t *testing.T) {
+	assert.Equal(t, "application/external.dns.webhook+json", mediaTypeBase)
+	assert.Equal(t, "1", supportedVersion)
+	assert.Panics(t, func() { splitMediaType("application/json") })
+}
